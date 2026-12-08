@@ -265,3 +265,24 @@ def test_load_movie_record_upserts_a_single_record():
     assert row["tconst"] == "tt0000009"
     # An empty `principals` list writes no relationship-merge queries.
     assert not _calls_matching(client, "MERGE (p:Person")
+
+
+def test_load_movie_record_preserves_imdb_data_of_an_existing_movie():
+    """A movie already in the graph only gains non-null TMDb properties."""
+
+    client = _FakeClient()
+    record = _make_record(
+        "tt0000010",
+        rating=None,
+        tmdb={"tmdb_id": 10, "overview": "A plot.", "tagline": None}
+    )
+
+    load_movie_record(record, client)
+
+    [(query, params)] = _movie_upsert_calls(client)
+    assert "ON CREATE SET m += row" in query
+    assert "ON MATCH SET m += $tmdb_properties" in query
+    # Neither IMDb fields nor nulls, which would erase stored values.
+    assert params["tmdb_properties"] == {
+        "tmdb_id": 10, "overview": "A plot."
+    }

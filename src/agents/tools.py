@@ -235,8 +235,9 @@ async def ingest_movie(
     """
     Fetches a movie's full TMDb details and merges it into the graph, so
     a movie absent from the ingested dataset can be queried afterward.
-    A no-op if the graph already has a movie with this `tmdb_id`, so it
-    never overwrites a fuller, IMDb-sourced `Movie` node.
+    A no-op if the graph already has a movie with this `tmdb_id`. If the
+    movie is there under its IMDb id but lacks TMDb data, only the TMDb
+    data is added; its IMDb properties and cast/crew are preserved.
 
     :param tmdb: The TMDb client to fetch details from.
     :type tmdb: TmdbClient
@@ -485,9 +486,10 @@ TOOL_SCHEMAS: List[Dict[str, Any]] = [
             "Fetch a TMDb movie's full details and merge it into the "
             "graph as a `Movie` node, so it can then be queried via "
             "`run_cypher` like any other movie. A no-op if the movie is "
-            "already in the graph. Note: movies ingested this way have "
-            "no cast/crew relationships and no IMDb `average_rating`/"
-            "`num_votes`."
+            "already in the graph with TMDb data; if it is there with "
+            "IMDb data only, the TMDb data is added to it. Note: movies "
+            "that were not in the graph before have no cast/crew "
+            "relationships and no IMDb `average_rating`/`num_votes`."
         ),
         "input_schema": {
             "type": "object",

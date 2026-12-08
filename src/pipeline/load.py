@@ -37,6 +37,15 @@ _MOVIE_UPSERT_QUERY = (
     "MERGE (m:Movie {tconst: row.tconst}) "
     "SET m += row"
 )
+# On-demand counterpart of `_MOVIE_UPSERT_QUERY`: a record sourced purely
+# from TMDb must not replace (or null out) the IMDb-sourced properties of
+# a movie that is already in the graph, so a match only gains TMDb data.
+_EXTERNAL_MOVIE_UPSERT_QUERY = (
+    "UNWIND $rows AS row "
+    "MERGE (m:Movie {tconst: row.tconst}) "
+    "ON CREATE SET m += row "
+    "ON MATCH SET m += $tmdb_properties"
+)
 _GENRE_MERGE_QUERY = (
     "UNWIND $rows AS row "
     "MATCH (m:Movie {tconst: row.tconst}) "
@@ -152,10 +161,10 @@ def load_movies(
 def load_movie_record(record: Dict[str, Any], client: Neo4jClient) -> None:
     """
     Upserts a single movie record into Neo4j: its `Movie` node, `Genre`
-    relationships and TMDb dimensions, and any cast/crew principals. A
-    thin, one-record wrapper around the same batch path `load_movies`
-    uses, for ingesting a movie found on demand (e.g. via TMDb search)
-    outside the offline pipeline.
+    relationships and TMDb dimensions, and any cast/crew principals. Meant
+    for a movie found on demand (e.g. via TMDb search) outside the offline
+    pipeline: if its `tconst` is already in the graph, only the non-null
+    TMDb properties are set, preserving IMDb data such as the rating.
 
     :param record: A movie record shaped like `to_movie_record`'s output.
     :type record: Dict[str, Any]
@@ -163,7 +172,17 @@ def load_movie_record(record: Dict[str, Any], client: Neo4jClient) -> None:
     :type client: Neo4jClient
     """
 
-    _load_batch([record], client)
+    tmdb_properties = {
+        name: value
+        for name, value in _tmdb_properties(record).items()
+        if value is not None
+    }
+    client.execute_write(
+        _EXTERNAL_MOVIE_UPSERT_QUERY,
+        rows=[_movie_properties(record)],
+        tmdb_properties=tmdb_properties
+    )
+    _load_relationships([record], client)
 
 
 # Private helpers (module-level):
@@ -174,6 +193,13 @@ def _load_batch(batch: List[Dict[str, Any]], client: Neo4jClient) -> None:
         _MOVIE_UPSERT_QUERY,
         rows=[_movie_properties(record) for record in batch]
     )
+    _load_relationships(batch, client)
+
+
+def _load_relationships(
+    batch: List[Dict[str, Any]], client: Neo4jClient
+) -> None:
+    """Merges one batch's genres, TMDb dimensions and principals."""
 
     genre_rows = [
         {"tconst": record["tconst"], "name": name}
@@ -251,7 +277,6 @@ def _movie_properties(record: Dict[str, Any]) -> Dict[str, Any]:
     """Flattens one movie record's rating/TMDb data into `Movie` properties."""
 
     rating = record.get("rating") or {}
-    tmdb = record.get("tmdb") or {}
 
     return {
         "tconst": record["tconst"],
@@ -262,6 +287,16 @@ def _movie_properties(record: Dict[str, Any]) -> Dict[str, Any]:
         "runtime_min": record["runtime_min"],
         "average_rating": rating.get("average_rating"),
         "num_votes": rating.get("num_votes"),
+        **_tmdb_properties(record)
+    }
+
+
+def _tmdb_properties(record: Dict[str, Any]) -> Dict[str, Any]:
+    """Extracts the `Movie` properties sourced exclusively from TMDb."""
+
+    tmdb = _tmdb(record)
+
+    return {
         "tmdb_id": tmdb.get("tmdb_id"),
         "overview": tmdb.get("overview"),
         "tagline": tmdb.get("tagline"),
